@@ -16,6 +16,8 @@ func launchHelper(newExe, target string) error {
 
 func restart(target string) { _ = exec.Command(target).Start() }
 
+func acquireSingleInstance() bool { return true }
+
 // runUI is a console status view off Windows; the real window is Windows-only.
 func runUI(app *App) {
 	fmt.Println("VERSE Connect", client.Version, "· konzolový režim (GUI je pro Windows)")
