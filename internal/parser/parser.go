@@ -68,11 +68,11 @@ func ParseLine(line string) []Event {
 	if err != nil {
 		return nil
 	}
-	f := fields(line)
 	var out []Event
 
 	switch {
 	case strings.Contains(line, "SendCommodityBuyRequest"):
+		f := fields(line)
 		// quantity is in centi-SCU, price is the total in aUEC.
 		e := makeEvent("buy_request", line, ts)
 		e.Resource, e.SCU, e.Amount = f["resourceGUID"], num(f["quantity"])/100, num(f["price"])
@@ -81,6 +81,7 @@ func ParseLine(line string) []Event {
 			out = append(out, e)
 		}
 	case strings.Contains(line, "SendCommoditySellRequest"):
+		f := fields(line)
 		// quantity is in SCU, amount is the total in aUEC.
 		e := makeEvent("sell_request", line, ts)
 		e.Resource, e.SCU, e.Amount = f["resourceGUID"], num(f["quantity"]), num(f["amount"])
