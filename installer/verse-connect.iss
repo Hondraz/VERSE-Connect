@@ -1,11 +1,11 @@
 ; VERSE Connect installer (Inno Setup 6)
-; Build: ISCC.exe /DMyAppVersion=1.3.4 installer\verse-connect.iss
+; Build: ISCC.exe /DMyAppVersion=1.3.5 installer\verse-connect.iss
 ; Expects VERSE-Connect.exe in the repository root (built by the
 ; release workflow). Per-user install into LocalAppData so the
 ; built-in self-update can replace the exe without admin rights.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.3.4"
+  #define MyAppVersion "1.3.5"
 #endif
 #ifndef SourceExe
   #define SourceExe "..\VERSE-Connect.exe"
