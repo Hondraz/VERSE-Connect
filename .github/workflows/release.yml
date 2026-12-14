@@ -24,10 +24,22 @@ jobs:
           $version = "${{ github.ref_name }}".TrimStart("v")
           go build -ldflags "-H windowsgui -X github.com/Hondraz/VERSE-Connect/internal/client.Version=$version" -o VERSE-Connect.exe ./cmd/verse-connect
           (Get-FileHash VERSE-Connect.exe -Algorithm SHA256).Hash.ToLower() + "  VERSE-Connect.exe" | Out-File -Encoding ascii VERSE-Connect.exe.sha256
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { $version = "0.0.0" }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DMyAppVersion=$version" installer\verse-connect.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          (Get-FileHash VERSE-Connect-Setup.exe -Algorithm SHA256).Hash.ToLower() + "  VERSE-Connect-Setup.exe" | Out-File -Encoding ascii VERSE-Connect-Setup.exe.sha256
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             VERSE-Connect.exe
             VERSE-Connect.exe.sha256
+            VERSE-Connect-Setup.exe
+            VERSE-Connect-Setup.exe.sha256
           generate_release_notes: true
