@@ -16,6 +16,7 @@ func TestBuySellCommodity(t *testing.T) {
 		events = append(events, ParseLine(line)...)
 	}
 	var buy, sell, ship, target *Event
+	var locations []string
 	for i := range events {
 		switch events[i].Kind {
 		case "buy_request":
@@ -26,6 +27,8 @@ func TestBuySellCommodity(t *testing.T) {
 			ship = &events[i]
 		case "quantum_target":
 			target = &events[i]
+		case "location":
+			locations = append(locations, events[i].Code)
 		}
 	}
 	if buy == nil || sell == nil || ship == nil || target == nil {
@@ -43,6 +46,10 @@ func TestBuySellCommodity(t *testing.T) {
 	}
 	if target.Code != "LOC_rs_ext_stan-terra_jp1" {
 		t.Errorf("target = %q", target.Code)
+	}
+	// Location evidence comes from inventory lines in a real Game.log.
+	if len(locations) != 2 || locations[0] != "RR_CRU_LEO" || locations[1] != "RR_MIC_L5" {
+		t.Errorf("locations = %v", locations)
 	}
 	for _, e := range events {
 		if len(e.ID) != 64 {
@@ -89,5 +96,8 @@ func TestRealLog(t *testing.T) {
 	}
 	if counts["buy_request"]+counts["sell_request"] == 0 {
 		t.Error("no commodity trade recognized in real log")
+	}
+	if counts["location"] == 0 {
+		t.Error("no location recognized in real log")
 	}
 }

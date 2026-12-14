@@ -124,7 +124,12 @@ func ParseLine(line string) []Event {
 		e.Code = s[1]
 		out = append(out, e)
 	}
-	if strings.Contains(line, "Selecting location") || strings.Contains(line, "Update Inventory Location") {
+	// Real Game.log carries the station code in inventory lines, e.g.
+	// <RequestLocationInventory> Player[...] requested inventory for
+	// Location[RR_MIC_L5]. "Update Inventory Location" only has numeric
+	// ids, so the inventory request lines are the location evidence.
+	if strings.Contains(line, "Selecting location") || strings.Contains(line, "Update Inventory Location") ||
+		strings.Contains(line, "RequestLocationInventory") || strings.Contains(line, "Show Location Inventory") {
 		if loc := locRe.FindString(line); loc != "" {
 			e := makeEvent("location", line, ts)
 			e.Code = loc

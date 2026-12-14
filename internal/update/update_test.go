@@ -1,6 +1,9 @@
 package update
 
 import (
+	"archive/zip"
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -30,9 +33,40 @@ func TestSignAndVerifyReleaseZIP(t *testing.T) {
 	if m.Version != "1.2.2" || len(outExe) != 1026 || fp != fp2 {
 		t.Errorf("verify mismatch: %+v fp %s vs %s", m, fp, fp2)
 	}
-	// Tampered package must fail.
-	zipData[len(zipData)-50] ^= 0xff
-	if _, _, _, err := VerifyReleaseZIP(zipData); err == nil {
+	// Tampered package must fail: rewrite the ZIP with a modified exe
+	// (flipping a raw byte near the end can land in the central
+	// directory and change nothing that is verified).
+	zr, err := zip.NewReader(bytes.NewReader(zipData), int64(len(zipData)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Name == "VERSE-Connect.exe" {
+			data[len(data)-1] ^= 0xff
+		}
+		w, err := zw.Create(f.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := VerifyReleaseZIP(buf.Bytes()); err == nil {
 		t.Error("tampered zip accepted")
 	}
 }
