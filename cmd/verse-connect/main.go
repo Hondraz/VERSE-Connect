@@ -200,6 +200,10 @@ func (a *App) sender() {
 			}
 		})
 		if a.queue.Len() > 0 {
+			// Brief pause between batches: a large backlog must
+			// not turn into a tight request/disk loop that
+			// starves the GUI thread of CPU.
+			time.Sleep(200 * time.Millisecond)
 			continue
 		}
 		time.Sleep(15 * time.Second)
