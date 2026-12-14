@@ -59,7 +59,14 @@ func (q *Queue) Add(events []parser.Event) int {
 		added++
 	}
 	if len(q.events) > MaxEvents {
-		q.events = q.events[len(q.events)-MaxEvents:]
+		q.events = append([]parser.Event(nil), q.events[len(q.events)-MaxEvents:]...)
+		// Keep the dedup index bounded too: without this it grew
+		// by one entry per event ever seen during a long initial
+		// Game.log scan.
+		q.seen = make(map[string]bool, len(q.events))
+		for _, e := range q.events {
+			q.seen[e.ID] = true
+		}
 	}
 	if added > 0 {
 		_ = q.saveLocked()
