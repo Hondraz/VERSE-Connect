@@ -13,7 +13,7 @@ import (
 	"github.com/Hondraz/VERSE-Connect/internal/parser"
 )
 
-var Version = "1.3.4"
+var Version = "1.3.5"
 
 type Mission struct {
 	Name   string `json:"name"`
