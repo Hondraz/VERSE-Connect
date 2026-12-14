@@ -13,7 +13,7 @@ import (
 	"github.com/Hondraz/VERSE-Connect/internal/parser"
 )
 
-var Version = "1.2.1"
+var Version = "1.3.4"
 
 type Mission struct {
 	Name   string `json:"name"`
@@ -36,7 +36,7 @@ type Client struct {
 
 func New(baseURL, token string) *Client {
 	return &Client{BaseURL: strings.TrimRight(baseURL, "/"), Token: token,
-		HTTP: &http.Client{Timeout: 15 * time.Second}}
+		HTTP: &http.Client{Timeout: 5 * time.Second}}
 }
 
 // Send posts one batch (max 100 events, per server protocol).
