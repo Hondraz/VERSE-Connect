@@ -1,0 +1,6 @@
+*.exe
+*.zip
+config.json
+queue.json
+release-key.pem
+Game.log
