@@ -10,6 +10,23 @@ import (
 	"github.com/Hondraz/VERSE-Connect/internal/client"
 )
 
+// acquireSingleInstance prevents two copies fighting over the
+// same queue.json/config (e.g. installer launching a new copy
+// while the old one is still running). The second copy focuses
+// the existing window and exits.
+func acquireSingleInstance() bool {
+	pCreateMutex.Call(0, 0, uintptr(unsafe.Pointer(utf16("VERSEConnectSingleInstance"))))
+	if err, _, _ := pGetLastError.Call(); err == 183 { // ERROR_ALREADY_EXISTS
+		if hwnd, _, _ := pFindWindow.Call(
+			uintptr(unsafe.Pointer(utf16("VerseConnectWindow"))), 0); hwnd != 0 {
+			pShowWindow.Call(hwnd, swShow)
+			pSetForeground.Call(hwnd)
+		}
+		return false
+	}
+	return true
+}
+
 func launchHelper(newExe, target string) error {
 	return exec.Command(newExe, "--apply-update", newExe, target).Start()
 }
@@ -49,6 +66,10 @@ var (
 	pFillRect      = user32.NewProc("FillRect")
 	pDrawText      = user32.NewProc("DrawTextW")
 	pGetModule     = kernel32.NewProc("GetModuleHandleW")
+	pCreateMutex   = kernel32.NewProc("CreateMutexW")
+	pGetLastError  = kernel32.NewProc("GetLastError")
+	pFindWindow    = user32.NewProc("FindWindowW")
+	pSetForeground = user32.NewProc("SetForegroundWindow")
 
 	pCreateBrush  = gdi32.NewProc("CreateSolidBrush")
 	pCreatePen    = gdi32.NewProc("CreatePen")
@@ -66,31 +87,32 @@ var (
 )
 
 const (
-	wsOverlapped  = 0x00CF0000
-	wsVisible     = 0x10000000
-	wsChild       = 0x40000000
-	wsBorder      = 0x00800000
-	bsOwnerDraw   = 0x0000000B
-	ssCenterImage = 0x00000200
-	esAutoHScroll = 0x00000080
-	wmDestroy     = 0x0002
-	wmEraseBg     = 0x0014
-	wmSetFont     = 0x0030
-	wmDrawItem    = 0x002B
-	wmCommand     = 0x0111
-	wmTimer       = 0x0113
-	wmCtlColor    = 0x0138 // WM_CTLCOLORSTATIC; EDIT/BTN are +1/+2
-	wmSize        = 0x0005
-	swShow        = 5
-	swHide        = 0
-	dtCenter      = 0x00000001
-	dtVCenter     = 0x00000004
-	dtSingleLine  = 0x00000020
-	dtLeft        = 0x00000000
-	odsSelected   = 0x0001
-	odsFocus      = 0x0010
-	nullBrush     = 5
-	nullPen       = 8
+	wsOverlapped   = 0x00CF0000
+	wsVisible      = 0x10000000
+	wsChild        = 0x40000000
+	wsBorder       = 0x00800000
+	wsClipChildren = 0x02000000
+	bsOwnerDraw    = 0x0000000B
+	ssCenterImage  = 0x00000200
+	esAutoHScroll  = 0x00000080
+	wmDestroy      = 0x0002
+	wmEraseBg      = 0x0014
+	wmSetFont      = 0x0030
+	wmDrawItem     = 0x002B
+	wmCommand      = 0x0111
+	wmTimer        = 0x0113
+	wmCtlColor     = 0x0138 // WM_CTLCOLORSTATIC; EDIT/BTN are +1/+2
+	wmSize         = 0x0005
+	swShow         = 5
+	swHide         = 0
+	dtCenter       = 0x00000001
+	dtVCenter      = 0x00000004
+	dtSingleLine   = 0x00000020
+	dtLeft         = 0x00000000
+	odsSelected    = 0x0001
+	odsFocus       = 0x0010
+	nullBrush      = 5
+	nullPen        = 8
 )
 
 // COLORREF values (0x00BBGGRR).
@@ -153,6 +175,12 @@ var (
 	buttonText  = map[uintptr]string{}
 	buttonPrim  = map[uintptr]bool{}
 	brushBg     uintptr
+	brushBands  []uintptr
+	brushStar   uintptr
+	brushCore   uintptr
+	brushSat    uintptr
+	penCore     uintptr
+	pensOrbit   []uintptr
 	brushCard   uintptr
 	brushEdit   uintptr
 	fontTitle   uintptr
@@ -177,6 +205,21 @@ func makeFont(height, weight int) uintptr {
 
 func initTheme() {
 	brushBg = makeBrush(colBgTop)
+	// Gradient/star/orbit GDI objects are created once here and
+	// reused by every repaint; paintBackground must not allocate.
+	const bands = 48
+	for i := 0; i < bands; i++ {
+		brushBands = append(brushBands,
+			makeBrush(lerpColor(colBgTop, colBgBot, float64(i)/bands)))
+	}
+	brushStar = makeBrush(0x00C8B48C)
+	brushCore = makeBrush(colAccent)
+	brushSat = makeBrush(colGreen)
+	penCore = makePen(1, colAccent)
+	for _, r := range []int{20, 34, 48} {
+		pensOrbit = append(pensOrbit,
+			makePen(1, lerpColor(colAccent, colBgTop, float64(r)/70)))
+	}
 	brushCard = makeBrush(colCard)
 	brushEdit = makeBrush(colEdit)
 	fontTitle = makeFont(-26, 700)
@@ -211,7 +254,12 @@ func getText(hwnd uintptr) string {
 }
 
 func refresh() {
-	st := appRef.state.get()
+	// Never block the message loop on the state lock: if a
+	// background goroutine holds it, skip this tick.
+	st, ok := appRef.state.tryGet()
+	if !ok {
+		return
+	}
 	conn := "Odpojeno (server nedostupný)"
 	if st.Connected {
 		conn = "Připojeno"
@@ -262,50 +310,38 @@ func paintBackground(hwnd, hdc uintptr) {
 	var rc rect
 	pGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
 	w, h := int(rc.Right), int(rc.Bottom)
-	const bands = 48
+	bands := len(brushBands)
 	for i := 0; i < bands; i++ {
 		y0 := h * i / bands
 		y1 := h*(i+1)/bands + 1
-		brush := makeBrush(lerpColor(colBgTop, colBgBot, float64(i)/bands))
 		band := rect{0, int32(y0), int32(w), int32(y1)}
-		pFillRect.Call(hdc, uintptr(unsafe.Pointer(&band)), brush)
-		deleteObject(brush)
+		pFillRect.Call(hdc, uintptr(unsafe.Pointer(&band)), brushBands[i])
 	}
 	// Stars, deterministic pseudo-random positions.
-	starBrush := makeBrush(0x00C8B48C)
 	for i := 0; i < 90; i++ {
 		x := (i*197 + 53) % max(w, 1)
 		y := (i*131 + 29) % max(h, 1)
-		s := int32(1 + i%2)
-		dot := rect{int32(x), int32(y), int32(x) + s, int32(y) + s}
-		pFillRect.Call(hdc, uintptr(unsafe.Pointer(&dot)), starBrush)
+		sz := int32(1 + i%2)
+		dot := rect{int32(x), int32(y), int32(x) + sz, int32(y) + sz}
+		pFillRect.Call(hdc, uintptr(unsafe.Pointer(&dot)), brushStar)
 	}
-	deleteObject(starBrush)
 	// Orbit rings around a glowing core, top right.
 	cx, cy := w-86, 52
 	hollow, _, _ := pGetStock.Call(nullBrush)
 	oldBrush, _, _ := pSelectObject.Call(hdc, hollow)
-	for _, r := range []int{20, 34, 48} {
-		pen := makePen(1, lerpColor(colAccent, colBgTop, float64(r)/70))
-		oldPen, _, _ := pSelectObject.Call(hdc, pen)
+	for i, r := range []int{20, 34, 48} {
+		oldPen, _, _ := pSelectObject.Call(hdc, pensOrbit[i])
 		pEllipse.Call(hdc, uintptr(cx-r), uintptr(cy-r*2/3), uintptr(cx+r), uintptr(cy+r*2/3))
 		pSelectObject.Call(hdc, oldPen)
-		deleteObject(pen)
 	}
-	pSelectObject.Call(hdc, oldBrush)
-	core := makeBrush(colAccent)
-	old, _, _ := pSelectObject.Call(hdc, core)
-	pen := makePen(1, colAccent)
-	oldPen, _, _ := pSelectObject.Call(hdc, pen)
+	old, _, _ := pSelectObject.Call(hdc, brushCore)
+	oldPen, _, _ := pSelectObject.Call(hdc, penCore)
 	pEllipse.Call(hdc, uintptr(cx-7), uintptr(cy-7), uintptr(cx+7), uintptr(cy+7))
-	sat := makeBrush(colGreen)
-	pSelectObject.Call(hdc, sat)
+	pSelectObject.Call(hdc, brushSat)
 	pEllipse.Call(hdc, uintptr(cx+40), uintptr(cy-26), uintptr(cx+49), uintptr(cy-17))
 	pSelectObject.Call(hdc, old)
 	pSelectObject.Call(hdc, oldPen)
-	deleteObject(core)
-	deleteObject(sat)
-	deleteObject(pen)
+	_ = oldBrush
 }
 
 func makePen(width int, color uintptr) uintptr {
@@ -367,10 +403,11 @@ func drawButton(di *drawItem) {
 			uintptr(box.Right), uintptr(box.Bottom), 5, 5)
 		if autoChecked {
 			tick := makePen(3, colGreen)
-			pSelectObject.Call(hdc, tick)
+			prevPen, _, _ := pSelectObject.Call(hdc, tick)
 			pMoveTo.Call(hdc, uintptr(box.Left+4), uintptr(box.Top+10), 0)
 			pLineTo.Call(hdc, uintptr(box.Left+8), uintptr(box.Bottom-5))
 			pLineTo.Call(hdc, uintptr(box.Right-3), uintptr(box.Top+4))
+			pSelectObject.Call(hdc, prevPen) // unselect before delete
 			deleteObject(tick)
 		}
 		pSelectObject.Call(hdc, ob)
@@ -448,7 +485,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			pInvalidate.Call(btnToggle, 0, 1)
 			pInvalidate.Call(hwnd, 0, 1)
 		case 4: // Otevřít VERSE
-			url := appRef.cfg.ServerURL
+			url := appRef.getCfg().ServerURL
 			if url != "" {
 				go exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
 			}
@@ -476,7 +513,7 @@ func wndProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 
 func runUI(app *App) {
 	appRef = app
-	autoChecked = app.cfg.AutoUpdateEnabled()
+	autoChecked = app.getCfg().AutoUpdateEnabled()
 	initTheme()
 	instance, _, _ := pGetModule.Call(0)
 	cursor, _, _ := pLoadCursor.Call(0, 32512)
@@ -489,7 +526,7 @@ func runUI(app *App) {
 	pRegisterClass.Call(uintptr(unsafe.Pointer(&wc)))
 	hwnd, _, _ := pCreateWindow.Call(0, uintptr(unsafe.Pointer(className)),
 		uintptr(unsafe.Pointer(utf16("VERSE Connect "+client.Version))),
-		wsOverlapped|wsVisible, 200, 120, 800, 506, 0, 0, instance, 0)
+		wsOverlapped|wsVisible|wsClipChildren, 200, 120, 800, 506, 0, 0, instance, 0)
 	mainHwnd = hwnd
 	// Dark title bar to match the window.
 	dark := int32(1)
@@ -545,8 +582,8 @@ func runUI(app *App) {
 		settingsH = append(settingsH, l, e)
 		y += 44
 	}
-	addSetting("Adresa VERSE serveru", "server", app.cfg.ServerURL)
-	addSetting("Cesta k Game.log", "log", app.cfg.GameLog)
+	addSetting("Adresa VERSE serveru", "server", app.getCfg().ServerURL)
+	addSetting("Cesta k Game.log", "log", app.getCfg().GameLog)
 	addSetting("Token z VERSE /connect/ (jen při párování)", "token", "")
 	save := button("Uložit / spárovat", 20, y, 200, 7, true)
 	settingsH = append(settingsH, save)
@@ -559,7 +596,7 @@ func runUI(app *App) {
 	var m msg
 	for {
 		r, _, _ := pGetMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
-		if r == 0 {
+		if r == 0 || r == ^uintptr(0) { // WM_QUIT or error (-1)
 			break
 		}
 		pTranslate.Call(uintptr(unsafe.Pointer(&m)))

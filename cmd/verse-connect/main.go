@@ -44,10 +44,29 @@ func (s *State) get() State {
 	return *s
 }
 
+// tryGet is for the GUI thread: it must never block the Windows
+// message loop waiting for a background goroutine. If the state
+// is momentarily locked, the refresh is skipped and retried on
+// the next timer tick instead of freezing the whole window.
+func (s *State) tryGet() (State, bool) {
+	if !s.mu.TryLock() {
+		return State{}, false
+	}
+	defer s.mu.Unlock()
+	return *s, true
+}
+
 type App struct {
+	cfgMu sync.RWMutex
 	cfg   config.Config
 	queue *queue.Queue
 	state State
+}
+
+func (a *App) getCfg() config.Config {
+	a.cfgMu.RLock()
+	defer a.cfgMu.RUnlock()
+	return a.cfg
 }
 
 func NewApp() *App {
@@ -67,12 +86,17 @@ func (a *App) Run() {
 }
 
 // watchLog tails Game.log, parsing new lines into the queue.
+// Events are added in batches: queue.Add rewrites queue.json, so
+// adding one event at a time during the initial full-log scan
+// meant thousands of full-file rewrites (and state updates)
+// back to back, saturating disk/CPU and starving the GUI.
 func (a *App) watchLog() {
 	dedup := parser.NewDeduper()
 	var offset int64
 	var lastSize int64
 	for {
-		f, err := os.Open(a.cfg.GameLog)
+		cfg := a.getCfg()
+		f, err := os.Open(cfg.GameLog)
 		if err != nil {
 			time.Sleep(3 * time.Second)
 			continue
@@ -82,38 +106,59 @@ func (a *App) watchLog() {
 			offset = 0
 			dedup = parser.NewDeduper()
 		}
-		if offset == 0 && info.Size() > 0 {
-			// First sight: parse the whole current log so ship,
-			// location and trades of this session are known.
-		}
 		f.Seek(offset, io.SeekStart)
 		scanner := bufio.NewScanner(f)
 		scanner.Buffer(make([]byte, 64*1024), 1024*1024)
-		for scanner.Scan() {
-			line := scanner.Text()
-			events := dedup.Filter(parser.ParseLine(line))
-			if len(events) == 0 {
-				continue
+		var batch []parser.Event
+		lines := 0
+		flush := func() {
+			if len(batch) == 0 {
+				return
 			}
-			a.queue.Add(events)
-			for _, e := range events {
-				a.state.set(func(s *State) {
-					s.LastEvent = humanEvent(e)
-					if e.Kind == "ship" {
-						s.Ship = names.Ship(e.Code)
-					}
-					if e.Kind == "location" || e.Kind == "quantum_target" {
-						s.Location = names.Location(e.Code)
-					}
-				})
+			a.queue.Add(batch)
+			qlen := a.queue.Len() // outside the state lock
+			last := batch[len(batch)-1]
+			ship, loc := "", ""
+			for _, e := range batch {
+				if e.Kind == "ship" {
+					ship = names.Ship(e.Code)
+				}
+				if e.Kind == "location" || e.Kind == "quantum_target" {
+					loc = names.Location(e.Code)
+				}
+			}
+			a.state.set(func(s *State) {
+				s.LastEvent = humanEvent(last)
+				s.QueueLen = qlen
+				if ship != "" {
+					s.Ship = ship
+				}
+				if loc != "" {
+					s.Location = loc
+				}
+			})
+			batch = batch[:0]
+		}
+		for scanner.Scan() {
+			lines++
+			batch = append(batch, dedup.Filter(parser.ParseLine(scanner.Text()))...)
+			if len(batch) >= 250 || lines >= 5000 {
+				flush()
+				lines = 0
+				// Yield so a huge initial scan cannot monopolise
+				// CPU/disk and make the window unresponsive.
+				time.Sleep(10 * time.Millisecond)
 			}
 		}
+		flush()
 		offset, _ = f.Seek(0, io.SeekCurrent)
 		f.Close()
+		qlen := a.queue.Len()
+		running := info.Size() != lastSize ||
+			time.Since(info.ModTime()) < 90*time.Second
 		a.state.set(func(s *State) {
-			s.QueueLen = a.queue.Len()
-			s.GameRunning = info.Size() != lastSize ||
-				time.Since(info.ModTime()) < 90*time.Second
+			s.QueueLen = qlen
+			s.GameRunning = running
 		})
 		lastSize = info.Size()
 		time.Sleep(2 * time.Second)
@@ -124,20 +169,24 @@ func (a *App) watchLog() {
 func (a *App) sender() {
 	for {
 		st := a.state.get()
+		cfg := a.getCfg()
 		events := a.queue.Peek(100)
-		cl := client.New(a.cfg.ServerURL, a.cfg.Token)
-		resp, err := cl.Send(events, st.GameRunning, logReadable(a.cfg.GameLog))
+		cl := client.New(cfg.ServerURL, cfg.Token)
+		resp, err := cl.Send(events, st.GameRunning, logReadable(cfg.GameLog))
 		if err != nil {
-			a.state.set(func(s *State) { s.Connected = false; s.QueueLen = a.queue.Len() })
+			qlen := a.queue.Len() // never wait on the queue lock
+			// while holding the state lock the GUI reads
+			a.state.set(func(s *State) { s.Connected = false; s.QueueLen = qlen })
 			time.Sleep(10 * time.Second)
 			continue
 		}
 		if len(events) > 0 {
 			a.queue.Drop(len(events))
 		}
+		qlen := a.queue.Len()
 		a.state.set(func(s *State) {
 			s.Connected = true
-			s.QueueLen = a.queue.Len()
+			s.QueueLen = qlen
 			if resp.Mission != nil {
 				s.Mission = resp.Mission.Name + " · " + resp.Mission.Phase
 			} else {
@@ -187,7 +236,7 @@ func (a *App) checkUpdates(manual bool) {
 		s.PendingExe, s.PendingVer = exe, rel.Version
 		s.UpdateInfo = "Verze " + rel.Version + " stažena a ověřena. Klikněte Nainstalovat."
 	})
-	if a.cfg.AutoUpdateEnabled() {
+	if a.getCfg().AutoUpdateEnabled() {
 		a.installUpdate()
 	}
 }
@@ -233,13 +282,16 @@ func (a *App) signReleaseZIP() string {
 }
 
 func (a *App) saveSettings(serverURL, gameLog, token string, autoUpdate bool) {
+	a.cfgMu.Lock()
 	a.cfg.ServerURL = strings.TrimSpace(serverURL)
 	a.cfg.GameLog = strings.TrimSpace(gameLog)
 	if strings.TrimSpace(token) != "" {
 		a.cfg.Token = strings.TrimSpace(token)
 	}
 	a.cfg.AutoUpdate = &autoUpdate
-	_ = a.cfg.Save()
+	cfg := a.cfg
+	a.cfgMu.Unlock()
+	_ = cfg.Save()
 }
 
 // applyUpdateMode is the helper: wait, replace target, restart it.
@@ -264,6 +316,9 @@ func main() {
 	if len(os.Args) == 4 && os.Args[1] == "--apply-update" {
 		applyUpdateMode(os.Args[2], os.Args[3])
 		return
+	}
+	if !acquireSingleInstance() {
+		return // another copy is already running; it was focused
 	}
 	app := NewApp()
 	app.Run()
