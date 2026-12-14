@@ -43,8 +43,12 @@ all ARC/CRU/HUR/MIC Lagrange stations, Pyro stations and gateways.
 
 ### Install
 
-1. Download `VERSE-Connect.exe` from
-   [Releases](https://github.com/Hondraz/VERSE-Connect/releases).
+1. Download `VERSE-Connect-Setup.exe` from
+   [Releases](https://github.com/Hondraz/VERSE-Connect/releases) and run
+   it. It installs per user (no admin rights), creates Start menu and
+   optional desktop shortcuts, can start with Windows, and uninstalls
+   cleanly from Windows Settings. A portable `VERSE-Connect.exe` is
+   published next to it if you prefer no installer.
 2. Run it, open **Nastavení** (Settings).
 3. Enter your VERSE-TRADE server address, the path to `Game.log`
    (usually `...\StarCitizen\LIVE\Game.log`) and the pairing token
@@ -63,6 +67,9 @@ release ZIP channel for VERSE-TRADE servers is built in as well
 go build -ldflags "-H windowsgui" -o VERSE-Connect.exe ./cmd/verse-connect
 go test ./...
 ```
+
+The installer is an Inno Setup script in `installer/`; the release
+workflow builds `VERSE-Connect-Setup.exe` next to the portable exe.
 
 Logic (parser, queue, client, updater) builds and tests on Linux too;
 only the window is Windows-only.
@@ -95,8 +102,13 @@ všechny L stanice ARC/CRU/HUR/MIC, stanice v Pyru a gatewaye.
 
 ### Instalace
 
-1. Stáhněte `VERSE-Connect.exe` z
-   [Releases](https://github.com/Hondraz/VERSE-Connect/releases).
+1. Stáhněte `VERSE-Connect-Setup.exe` z
+   [Releases](https://github.com/Hondraz/VERSE-Connect/releases) a
+   spusťte ho. Instaluje se jen pro vašeho uživatele (bez práv
+   správce), vytvoří zástupce v nabídce Start a volitelně na ploše,
+   umí se spouštět s Windows a jde odinstalovat z Nastavení Windows.
+   Vedle něj je i přenosné `VERSE-Connect.exe`, pokud instalátor
+   nechcete.
 2. Spusťte ho a otevřete **Nastavení**.
 3. Zadejte adresu svého VERSE-TRADE serveru, cestu ke `Game.log`
    (obvykle `...\StarCitizen\LIVE\Game.log`) a párovací token ze
@@ -115,6 +127,9 @@ kanál podepsaného release ZIPu pro VERSE-TRADE servery (tlačítko
 go build -ldflags "-H windowsgui" -o VERSE-Connect.exe ./cmd/verse-connect
 go test ./...
 ```
+
+Instalátor je Inno Setup skript v `installer/`; release workflow
+staví `VERSE-Connect-Setup.exe` vedle přenosného exe.
 
 Logika (parser, fronta, klient, updater) jde sestavit a testovat i
 na Linuxu; jen okno je pouze pro Windows.
