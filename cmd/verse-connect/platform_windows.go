@@ -4,12 +4,22 @@ package main
 
 import (
 	"os/exec"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
 
 	"github.com/Hondraz/VERSE-Connect/internal/client"
 )
+
+// The window, its message queue and every control belong to the
+// OS thread that created them. Without LockOSThread the Go
+// scheduler may resume the main goroutine on a different thread
+// after a blocking GetMessage call; GetMessage there waits on an
+// empty queue forever while the real window queue is never
+// pumped — the window freezes at startup and on the first click
+// (Nastavení). Lock the main goroutine to its thread for life.
+func init() { runtime.LockOSThread() }
 
 // acquireSingleInstance prevents two copies fighting over the
 // same queue.json/config (e.g. installer launching a new copy
@@ -576,10 +586,10 @@ func handleCommand(id uintptr) {
 		}
 		if showSet {
 			buttonText[btnToggle] = "Skrýt nastavení"
-			pSetWindowPos.Call(mainHwnd, 0, 0, 0, 800, 756, 0x0002|0x0004)
+			pSetWindowPos.Call(mainHwnd, 0, 0, 0, 800, 756, 0x0002|0x0004|0x0010) // NOMOVE|NOZORDER|NOACTIVATE
 		} else {
 			buttonText[btnToggle] = "Nastavení"
-			pSetWindowPos.Call(mainHwnd, 0, 0, 0, 800, 506, 0x0002|0x0004)
+			pSetWindowPos.Call(mainHwnd, 0, 0, 0, 800, 506, 0x0002|0x0004|0x0010)
 		}
 		pInvalidate.Call(btnToggle, 0, 0)
 		pInvalidate.Call(mainHwnd, 0, 0)
@@ -710,6 +720,7 @@ func runUI(app *App) {
 		if r == 0 || r == ^uintptr(0) { // WM_QUIT or error (-1)
 			break
 		}
+		markUIAlive()
 		// Actions run here, outside the wndProc callback.
 		if m.Message == wmTimer {
 			refresh()

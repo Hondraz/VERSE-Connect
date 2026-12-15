@@ -10,8 +10,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Hondraz/VERSE-Connect/internal/client"
@@ -78,11 +80,72 @@ func NewApp() *App {
 	return a
 }
 
-// Run starts the log watcher, sender and update check.
+// --- diagnostics: log file + UI watchdog ---
+// If the window ever freezes again, verse-connect.log in the
+// config dir shows when the UI heartbeat stopped and dumps all
+// goroutine stacks, so the cause is visible after the fact.
+var uiAlive atomic.Int64
+
+func markUIAlive() { uiAlive.Store(time.Now().Unix()) }
+
+var logMu sync.Mutex
+
+func logf(format string, args ...any) {
+	logMu.Lock()
+	defer logMu.Unlock()
+	dir := config.Dir()
+	_ = os.MkdirAll(dir, 0o700)
+	path := filepath.Join(dir, "verse-connect.log")
+	if info, err := os.Stat(path); err == nil && info.Size() > 1<<20 {
+		_ = os.Truncate(path, 0)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s "+format+"\n",
+		append([]any{time.Now().Format("2006-01-02 15:04:05")}, args...)...)
+}
+
+func watchdog() {
+	markUIAlive()
+	dumped := false
+	for {
+		time.Sleep(5 * time.Second)
+		stale := time.Now().Unix()-uiAlive.Load() > 12
+		if stale && !dumped {
+			dumped = true
+			buf := make([]byte, 1<<20)
+			n := runtime.Stack(buf, true)
+			logf("UI heartbeat stale >12s, goroutine dump:\n%s", buf[:n])
+		}
+		if !stale {
+			dumped = false
+		}
+	}
+}
+
+// Run starts the log watcher, sender and update check. Heavy
+// work is staggered so startup (window creation, first paint,
+// first Nastavení click) never competes with the initial
+// Game.log scan, the first network round-trip and the GitHub
+// update check all at once.
 func (a *App) Run() {
-	go a.watchLog()
-	go a.sender()
-	go a.checkUpdates(false)
+	logf("VERSE Connect %s starting", client.Version)
+	go watchdog()
+	go func() {
+		time.Sleep(2 * time.Second)
+		a.watchLog()
+	}()
+	go func() {
+		time.Sleep(4 * time.Second)
+		a.sender()
+	}()
+	go func() {
+		time.Sleep(30 * time.Second)
+		a.checkUpdates(false)
+	}()
 }
 
 // watchLog tails Game.log, parsing new lines into the queue.
@@ -142,12 +205,12 @@ func (a *App) watchLog() {
 		for scanner.Scan() {
 			lines++
 			batch = append(batch, dedup.Filter(parser.ParseLine(scanner.Text()))...)
-			if len(batch) >= 250 || lines >= 5000 {
+			if len(batch) >= 250 || lines >= 2000 {
 				flush()
 				lines = 0
 				// Yield so a huge initial scan cannot monopolise
 				// CPU/disk and make the window unresponsive.
-				time.Sleep(10 * time.Millisecond)
+				time.Sleep(25 * time.Millisecond)
 			}
 		}
 		flush()
