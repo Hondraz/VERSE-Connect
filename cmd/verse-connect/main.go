@@ -186,8 +186,14 @@ func (a *App) watchLog() {
 				if e.Kind == "ship" {
 					ship = names.Ship(e.Code)
 				}
-				if e.Kind == "location" || e.Kind == "quantum_target" {
-					loc = names.Location(e.Code)
+				// Only real location evidence (and a named arrival)
+				// sets the shown location. A quantum target is where
+				// you are going, not where you are, and its code can
+				// be a bare numeric id.
+				if e.Kind == "location" || (e.Kind == "quantum_arrival" && e.Code != "") {
+					if name := names.Location(e.Code); name != "" {
+						loc = name
+					}
 				}
 			}
 			a.state.set(func(s *State) {
@@ -259,7 +265,9 @@ func (a *App) sender() {
 				s.Ship = names.Ship(v)
 			}
 			if v := resp.Last["location"]; v != "" && s.Location == "" {
-				s.Location = names.Location(v)
+				if name := names.Location(v); name != "" {
+					s.Location = name
+				}
 			}
 		})
 		if a.queue.Len() > 0 {
@@ -407,7 +415,10 @@ func humanEvent(e parser.Event) string {
 	case "ship":
 		return t + " · Loď " + names.Ship(e.Code)
 	case "location", "quantum_target", "quantum_arrival":
-		return t + " · " + names.EventKind(e.Kind) + ": " + names.Location(e.Code)
+		if name := names.Location(e.Code); name != "" {
+			return t + " · " + names.EventKind(e.Kind) + ": " + name
+		}
+		return t + " · " + names.EventKind(e.Kind)
 	default:
 		return t + " · " + names.EventKind(e.Kind)
 	}

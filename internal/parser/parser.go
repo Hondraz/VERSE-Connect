@@ -26,9 +26,15 @@ type Event struct {
 }
 
 var (
-	tsRe      = regexp.MustCompile(`^<(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)>`)
-	shipRe    = regexp.MustCompile(`\b([A-Z]{3,5}_[A-Za-z][A-Za-z0-9]*)_\d{6,}\b`)
-	locRe     = regexp.MustCompile(`\b(LOC_[A-Za-z0-9_-]+|RR_[A-Z]+_[A-Za-z0-9]+|Stanton\d_[A-Za-z]+|Pyro\d_[A-Za-z]+)\b`)
+	tsRe = regexp.MustCompile(`^<(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)>`)
+	// Ship entity names are MAKER_Model[_Variant]_<instance id>, e.g.
+	// DRAK_Ironclad_123456789 or AEGS_Avenger_Titan_3687285654515.
+	// The model may span several underscore words; matching only one
+	// word missed every multi-word ship (Avenger Titan, Cutlass Black,
+	// Hull B, ...) and left a stale single-word ship on screen.
+	// Makers are whitelisted so components/items do not pose as ships.
+	shipRe    = regexp.MustCompile(`\b((?:AEGS|ANVL|ARGO|BANU|CNOU|CRUS|DRAK|ESPR|GATAC|KRIG|MISC|MRAI|ORIG|RSI|TMBL|VNCL|XIAN)(?:_[A-Za-z0-9]+)+)_\d{6,}\b`)
+	locRe     = regexp.MustCompile(`\b(LOC_[A-Za-z0-9_-]+|RR_[A-Z]+_[A-Za-z0-9]+|rs_ext_[a-z0-9_-]+|Stanton\d[a-z]?_[A-Za-z]+|Pyro\d_[A-Za-z]+|Nyx_[A-Za-z]+|ObjectContainer_[A-Za-z]+_City)\b`)
 	targetRe  = regexp.MustCompile(`selected point ([A-Za-z0-9_-]+) as their destination`)
 	routeRe   = regexp.MustCompile(`route to destination ([A-Za-z0-9_-]+)`)
 	fieldRe   = regexp.MustCompile(`(\w+)\[([^\]]*)\]`)
@@ -49,6 +55,33 @@ func num(s string) float64 {
 	s = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s), "cSCU"))
 	v, _ := strconv.ParseFloat(s, 64)
 	return v
+}
+
+// isNumericCode reports a bare numeric id (e.g. a quantum target
+// 990401326013). It names nothing a human or the server can match,
+// so it must never be shown as a location or stored as a target.
+func isNumericCode(code string) bool {
+	if code == "" {
+		return true
+	}
+	for _, r := range code {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// cleanShipCode strips AI/template suffixes from a ship class name,
+// e.g. AEGS_Avenger_Titan_PU_AI_CRIM -> AEGS_Avenger_Titan.
+func cleanShipCode(code string) string {
+	parts := strings.Split(code, "_")
+	suffix := map[string]bool{"PU": true, "AI": true, "CRIM": true,
+		"CIV": true, "FF": true, "Template": true}
+	for len(parts) > 2 && suffix[parts[len(parts)-1]] {
+		parts = parts[:len(parts)-1]
+	}
+	return strings.Join(parts, "_")
 }
 
 func makeEvent(kind, line string, ts time.Time) Event {
@@ -90,13 +123,13 @@ func ParseLine(line string) []Event {
 			out = append(out, e)
 		}
 	case strings.Contains(line, "Player Selected Quantum Target"):
-		if t := targetRe.FindStringSubmatch(line); t != nil {
+		if t := targetRe.FindStringSubmatch(line); t != nil && !isNumericCode(t[1]) {
 			e := makeEvent("quantum_target", line, ts)
 			e.Code = t[1]
 			out = append(out, e)
 		}
 	case strings.Contains(line, "<Calculate Route>"):
-		if t := routeRe.FindStringSubmatch(line); t != nil {
+		if t := routeRe.FindStringSubmatch(line); t != nil && !isNumericCode(t[1]) {
 			e := makeEvent("quantum_target", line, ts)
 			e.Code = t[1]
 			out = append(out, e)
@@ -122,15 +155,17 @@ func ParseLine(line string) []Event {
 	// Ship and location codes ride along on many lines; report changes.
 	if s := shipRe.FindStringSubmatch(line); s != nil {
 		e := makeEvent("ship", line, ts)
-		e.Code = s[1]
+		e.Code = cleanShipCode(s[1])
 		out = append(out, e)
 	}
 	// Real Game.log carries the station code in inventory lines, e.g.
 	// <RequestLocationInventory> Player[...] requested inventory for
 	// Location[RR_MIC_L5]. "Update Inventory Location" only has numeric
 	// ids, so the inventory request lines are the location evidence.
+	lower := strings.ToLower(line)
 	if strings.Contains(line, "Selecting location") || strings.Contains(line, "Update Inventory Location") ||
-		strings.Contains(line, "RequestLocationInventory") || strings.Contains(line, "Show Location Inventory") {
+		strings.Contains(line, "RequestLocationInventory") || strings.Contains(line, "Show Location Inventory") ||
+		strings.Contains(lower, "location inventory") || strings.Contains(lower, "requested inventory for location") {
 		if loc := locRe.FindString(line); loc != "" {
 			e := makeEvent("location", line, ts)
 			e.Code = loc

@@ -50,8 +50,10 @@ func init() {
 			n := string(rune('1' + i))
 			full := l.planet + "-L" + n + " · " + name + " Station"
 			alias(full, name, name+" Station",
+				l.planet+"-L"+n, l.planet+"-L"+n+" "+name+" Station",
 				"RR_"+l.planet+"_L"+n,
 				"LOC_RR_S"+l.number+"_L"+n,
+				"LOC_rs_ext_"+strings.ToLower(l.planet)+"-l00"+n,
 				"rs_ext_"+strings.ToLower(l.planet)+"-l00"+n)
 		}
 	}
@@ -80,12 +82,24 @@ func init() {
 	alias("Dudley & Daughters", "DudleyDaughters", "RR_P5_L1", "rs_ext_pyro5_l1")
 	alias("Megumi Refueling", "Megumi", "RR_P6_L1", "rs_ext_pyro6_l1")
 	alias("Nyx Gateway (Stanton)", "RR_JP_StantonNyx", "LOC_rs_ext_stan-nyx_jp1", "Nyx Gateway")
-	alias("Stanton Gateway (Nyx)", "RR_JP_NyxStanton", "rs_ext_nyx-stan_jp1")
+	alias("Stanton Gateway (Nyx)", "RR_JP_NyxStanton", "rs_ext_nyx-stan_jp1", "LOC_rs_ext_nyx-stan_jp1")
+	alias("Nyx Gateway (Pyro)", "RR_JP_PyroNyx", "rs_ext_pyro-nyx_jp1", "LOC_rs_ext_pyro-nyx_jp1")
+	alias("Pyro Gateway (Nyx)", "RR_JP_NyxPyro", "rs_ext_nyx-pyro_jp1", "LOC_rs_ext_nyx-pyro_jp1")
+	// Nyx I service stations (UEX terminal names).
+	for _, greek := range []string{"Alpha", "Delta", "Lambda", "Theta"} {
+		alias("People's Service Station "+greek,
+			"PeoplesServiceStation"+greek, "LOC_PeoplesServiceStation"+greek)
+	}
 }
 
 // Location returns the human name for an internal location code.
 // Unknown codes are made readable instead of shown raw.
 func Location(code string) string {
+	// A bare numeric id is not a place name; callers keep the last
+	// known location instead of showing the number.
+	if code == "" || norm(code) == code && isAllDigits(code) {
+		return ""
+	}
 	if name, ok := locations[norm(code)]; ok {
 		return name
 	}
@@ -106,22 +120,34 @@ func Location(code string) string {
 	return strings.Join(words, " ")
 }
 
-// Ship turns DRAK_Ironclad into "Drake Ironclad" style display text.
+func isAllDigits(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// Ship turns DRAK_Ironclad / AEGS_Avenger_Titan into
+// "Drake Ironclad" / "Aegis Avenger Titan" style display text.
 func Ship(code string) string {
-	parts := strings.SplitN(code, "_", 2)
-	if len(parts) != 2 {
+	parts := strings.Split(code, "_")
+	if len(parts) < 2 {
 		return code
 	}
 	makers := map[string]string{
 		"DRAK": "Drake", "RSI": "RSI", "MISC": "MISC", "AEGS": "Aegis",
 		"ANVL": "Anvil", "ARGO": "Argo", "CRUS": "Crusader", "ORIG": "Origin",
 		"CNOU": "Consolidated Outland", "BANU": "Banu", "ESPR": "Esperia",
+		"KRIG": "Kruger", "GATAC": "Gatac", "MRAI": "Mirai",
+		"TMBL": "Tumbril", "VNCL": "Vanduul", "XIAN": "Xi'an",
 	}
 	maker := makers[parts[0]]
 	if maker == "" {
 		maker = parts[0]
 	}
-	return maker + " " + parts[1]
+	return maker + " " + strings.Join(parts[1:], " ")
 }
 
 // EventKind is the human (Czech) label for an event kind.

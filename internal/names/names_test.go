@@ -23,3 +23,24 @@ func TestLocation(t *testing.T) {
 		t.Error("ship name wrong")
 	}
 }
+
+func TestShipAndLocationRegression(t *testing.T) {
+	if got := Ship("AEGS_Avenger_Titan"); got != "Aegis Avenger Titan" {
+		t.Errorf("Ship Titan = %q", got)
+	}
+	if got := Ship("MISC_Hull_B"); got != "MISC Hull B" {
+		t.Errorf("Ship Hull B = %q", got)
+	}
+	for _, code := range []string{"RR_ARC_L3", "LOC_RR_S3_L3", "rs_ext_arc-l003",
+		"LOC_rs_ext_arc-l003", "ARC-L3", "ARC-L3 Modern Express Station"} {
+		if got := Location(code); got != "ARC-L3 · Modern Express Station" {
+			t.Errorf("Location(%q) = %q", code, got)
+		}
+	}
+	if got := Location("990401326013"); got != "" {
+		t.Errorf("numeric location must be empty, got %q", got)
+	}
+	if got := Location(""); got != "" {
+		t.Errorf("empty location must be empty, got %q", got)
+	}
+}

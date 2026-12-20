@@ -101,3 +101,39 @@ func TestRealLog(t *testing.T) {
 		t.Error("no location recognized in real log")
 	}
 }
+
+// Regression: multi-word ships (Aegis Avenger Titan) were not matched
+// at all, so a stale Drake Ironclad stayed on screen; a numeric
+// quantum target id was shown as the location.
+func TestMultiWordShipAndNumericTarget(t *testing.T) {
+	d := NewDeduper()
+	lines := []string{
+		"<2026-12-20T08:50:00.000Z> [Notice] x DRAK_Ironclad_123456789[1] y",
+		"<2026-12-20T08:51:00.000Z> [Notice] <Player Selected Quantum Target - Local> AEGS_Avenger_Titan_3687285654515[2] Player has selected point 990401326013 as their destination",
+		"<2026-12-20T08:52:00.000Z> [Notice] <RequestLocationInventory> Player[Example] requested inventory for Location[RR_ARC_L3]",
+		"<2026-12-20T08:53:00.000Z> [Notice] <Show Location Inventory> Player [Example] location inventory not cached. Request Inventory location [rs_ext_arc-l003]",
+		"<2026-12-20T08:54:00.000Z> [Notice] x MISC_Hull_B_123456789[3] y",
+		"<2026-12-20T08:55:00.000Z> [Notice] x KLWE_LaserRepeater_S2_123456789[4] y",
+	}
+	var ships, locations []string
+	for _, line := range lines {
+		for _, e := range d.Filter(ParseLine(line)) {
+			switch e.Kind {
+			case "ship":
+				ships = append(ships, e.Code)
+			case "location":
+				locations = append(locations, e.Code)
+			case "quantum_target":
+				t.Errorf("numeric quantum target must be skipped, got %q", e.Code)
+			}
+		}
+	}
+	wantShips := []string{"DRAK_Ironclad", "AEGS_Avenger_Titan", "MISC_Hull_B"}
+	if strings.Join(ships, ",") != strings.Join(wantShips, ",") {
+		t.Errorf("ships = %v, want %v", ships, wantShips)
+	}
+	wantLoc := []string{"RR_ARC_L3", "rs_ext_arc-l003"}
+	if strings.Join(locations, ",") != strings.Join(wantLoc, ",") {
+		t.Errorf("locations = %v, want %v", locations, wantLoc)
+	}
+}
